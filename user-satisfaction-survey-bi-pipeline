@@ -1,0 +1,82 @@
+-- ============================================================================
+-- 01_postgres_survey_views.sql
+-- Purpose: Relational cleaning, UNION ALL normalization, and One-Hot Encoding
+--          for multi-select and Likert-scale survey modules in PostgreSQL.
+-- Security: Production server names, internal schemas, and PII are sanitized.
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- 1. Single-Choice Demographics & Usage Profile View
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE VIEW survey_dw.vw_single_choice_demographics AS
+SELECT
+    respondent_id,
+    survey_date                         AS "Survey_Date",
+    q1_age_group                        AS "Age_Group",
+    q2_education_level                  AS "Education_Level",
+    q3_user_role                        AS "User_Role",
+    q4_user_category                    AS "User_Category",
+    q5_usage_frequency                  AS "Usage_Frequency",
+    q6_annual_usage_frequency           AS "Annual_Usage_Frequency",
+    -- Mask free-text feedback into a binary flag to prevent PII exposure
+    CASE 
+        WHEN TRIM(COALESCE(q12_open_feedback, '')) <> '' THEN 1 
+        ELSE 0 
+    END                                 AS "Has_Open_Feedback"
+FROM survey_dw.raw_survey_staging;
+
+-- ----------------------------------------------------------------------------
+-- 2. Unified Likert Satisfaction View (UNION ALL across Multi-Item Modules)
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE VIEW survey_dw.vw_satisfaction_items AS
+SELECT
+    t1.respondent_id,
+    t1.question_id,
+    t1.item_id,
+    t1.satisfaction_score
+FROM (
+    -- Module Q8: Statistical Domain Satisfaction (17 domains, 1-5 Likert scale)
+    SELECT respondent_id, question_id, item_id, satisfaction_score
+    FROM survey_dw.vw_unpivoted_q8
+    UNION ALL
+    -- Module Q9: Portal Features & UX Satisfaction
+    SELECT respondent_id, question_id, item_id, satisfaction_score
+    FROM survey_dw.vw_unpivoted_q9
+    UNION ALL
+    -- Module Q10: Statistical Products & Dissemination Services
+    SELECT respondent_id, question_id, item_id, satisfaction_score
+    FROM survey_dw.vw_unpivoted_q10
+    UNION ALL
+    -- Module Q11_1: Digital & E-Government Service Satisfaction
+    SELECT respondent_id, question_id, item_id, satisfaction_score
+    FROM survey_dw.vw_unpivoted_q11_1
+) t1
+ORDER BY t1.respondent_id, t1.question_id;
+
+-- ----------------------------------------------------------------------------
+-- 3. Multi-Select Binary Indicator Matrix (One-Hot Encoding via CASE WHEN)
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE VIEW survey_dw.vw_multi_select_indicators AS
+SELECT
+    respondent_id,
+    -- Q7: Portal Visit Purpose Indicators
+    CASE WHEN q7_visit_purpose LIKE '%Statistical Information%' THEN 1 ELSE 0 END AS "Q7_Statistical_Info",
+    CASE WHEN q7_visit_purpose LIKE '%Policy Making%'           THEN 1 ELSE 0 END AS "Q7_Policy_Making",
+    CASE WHEN q7_visit_purpose LIKE '%Planning & Decision%'     THEN 1 ELSE 0 END AS "Q7_Decision_Planning",
+    CASE WHEN q7_visit_purpose LIKE '%Market Research%'         THEN 1 ELSE 0 END AS "Q7_Market_Research",
+    CASE WHEN q7_visit_purpose LIKE '%Academic Research%'       THEN 1 ELSE 0 END AS "Q7_Academic_Research",
+    CASE WHEN q7_visit_purpose LIKE '%Data Production%'         THEN 1 ELSE 0 END AS "Q7_Data_Production",
+    CASE WHEN q7_visit_purpose LIKE '%Educational Content%'     THEN 1 ELSE 0 END AS "Q7_Education_Content",
+    CASE WHEN q7_visit_purpose LIKE '%Legislation Drafting%'    THEN 1 ELSE 0 END AS "Q7_Legislation",
+    CASE WHEN q7_visit_purpose LIKE '%Journalism & Media%'      THEN 1 ELSE 0 END AS "Q7_Journalism",
+    CASE WHEN q7_visit_purpose LIKE '%Other%'                   THEN 1 ELSE 0 END AS "Q7_Other",
+
+    -- Q11: Digital / E-Government Service Utilization Indicators
+    CASE WHEN q11_digital_services LIKE '%Not Used%'            THEN 1 ELSE 0 END AS "Q11_Not_Used",
+    CASE WHEN q11_digital_services LIKE '%Information Request%' THEN 1 ELSE 0 END AS "Q11_Info_Request",
+    CASE WHEN q11_digital_services LIKE '%Sampling Request%'    THEN 1 ELSE 0 END AS "Q11_Sampling_Request",
+    CASE WHEN q11_digital_services LIKE '%Microdata Access%'    THEN 1 ELSE 0 END AS "Q11_Microdata_Access",
+    CASE WHEN q11_digital_services LIKE '%Monetary Adjustment%' THEN 1 ELSE 0 END AS "Q11_Monetary_Update",
+    CASE WHEN q11_digital_services LIKE '%Earnings Query%'      THEN 1 ELSE 0 END AS "Q11_Earnings_Query",
+    CASE WHEN q11_digital_services LIKE '%CPI & PPI Indices%'   THEN 1 ELSE 0 END AS "Q11_Price_Indices"
+FROM survey_dw.raw_survey_staging;
