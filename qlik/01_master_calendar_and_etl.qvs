@@ -1,0 +1,118 @@
+// ============================================================================
+// 01_master_calendar_and_etl.qvs
+// Purpose: Regional formatting, Dynamic Master Calendar, and Star Schema ETL
+// Author: Dr. Ahmet Akın Atasoy
+// ============================================================================
+
+SET ThousandSep=',';
+SET DecimalSep='.';
+SET MoneyThousandSep=',';
+SET MoneyDecimalSep='.';
+SET TimeFormat='h:mm:ss TT';
+SET DateFormat='DD/MM/YYYY';
+SET TimestampFormat='DD/MM/YYYY h:mm:ss[.fff] TT';
+SET FirstWeekDay=6;
+SET BrokenWeeks=1;
+SET ReferenceDay=0;
+SET FirstMonthOfYear=1;
+SET CollationLocale='en-US';
+SET CreateSearchIndexOnReload=1;
+SET MonthNames='Jan;Feb;Mar;Apr;May;Jun;Jul;Aug;Sep;Oct;Nov;Dec';
+SET DayNames='Mon;Tue;Wed;Thu;Fri;Sat;Sun';
+
+// ----------------------------------------------------------------------------
+// 1. Dynamic Rolling Master Calendar (Prior Year Start to Today)
+// ----------------------------------------------------------------------------
+LET vMinDate = Num(YearStart(AddYears(Today(), -1)));
+LET vMaxDate = Num(Today());
+
+CalendarTemp:
+LOAD
+    $(vMinDate) + IterNo() - 1 AS DATE
+AutoGenerate(1)
+While $(vMinDate) + IterNo() - 1 <= $(vMaxDate);
+
+[Master_Calendar]:
+LOAD
+    DATE,
+    Date(DATE)                                                                      AS [Formatted_Date],
+    Num(DATE)                                                                       AS NumDate,
+    Num(DATE)                                                                       AS %NumDate,
+    Year(DATE)                                                                      AS "Year",
+    Month(DATE)                                                                     AS "Month",
+    Num(Day(DATE))                                                                  AS "Day Number",
+    Num(Month(DATE))                                                                AS "Month Number",
+    Week(DATE)                                                                      AS "Week",
+    Dual('Q' & Num(Ceil(Num(Month(DATE)) / 3)), Num(Ceil(Num(Month(DATE)) / 3), 00)) AS "Quarter",
+    Dual(Year(DATE) & ' ' & Num(Ceil(Num(Month(DATE)) / 3)) & '.Quarter', QuarterStart(DATE)) AS "Year-Quarter",
+    If(DATE - YearStart(DATE) <= Today() - YearStart(Today()), 1, 0)                AS IsInYTD,
+    If(DayNumberOfQuarter(DATE) <= DayNumberOfQuarter(Today()), 1, 0)               AS IsInQTD,
+    If(Day(DATE) <= Day(Today()), 1, 0)                                             AS IsInMTD,
+    If(Month(DATE) = Month(Today()), 1, 0)                                          AS IsCurrentMonth,
+    If(Month(AddMonths(DATE, 1)) = Month(Today()), 1, 0)                            AS IsLastMonth,
+    Date(MonthStart(DATE), 'YYYY-MM')                                               AS "Year-Month",
+    Dual(Date(DATE, 'WWWW'), WeekDay(DATE))                                         AS "Day",
+    If(Match(WeekDay(DATE), 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'), '1', '0')    AS "FlagNetWorkDays",
+    If(Match(WeekDay(DATE), 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'), '0', '1')    AS "FlagSunday"
+RESIDENT CalendarTemp;
+
+DROP TABLE CalendarTemp;
+
+// ----------------------------------------------------------------------------
+// 2. PostgreSQL Extraction & Associative Star Schema
+// ----------------------------------------------------------------------------
+LIB CONNECT TO 'PostgreSQL_Analytics_DW';
+
+// 2a. Unified Question Fact Table (Concatenating Likert & Multi-Select Views)
+[Fact_Survey_Questions]:
+LOAD
+    respondent_id           AS KISI_NO,
+    question_id             AS SORU_NO,
+    item_id                 AS SORU_BASLIK_NO,
+    satisfaction_score      AS MEMNUNIYET_DURUMU,
+    'Likert'                AS QUESTION_TYPE;
+SELECT
+    respondent_id,
+    question_id,
+    item_id,
+    satisfaction_score
+FROM survey_dw.vw_satisfaction_items;
+
+CONCATENATE ([Fact_Survey_Questions])
+LOAD
+    respondent_id           AS KISI_NO,
+    question_id             AS SORU_NO,
+    item_id                 AS SORU_BASLIK_NO,
+    selection_status        AS SECILME_DURUMU,
+    'MultiSelect'           AS QUESTION_TYPE;
+SELECT
+    respondent_id,
+    question_id,
+    item_id,
+    selection_status
+FROM survey_dw.vw_multi_select_views;
+
+// 2b. Respondent Demographics & Usage Dimension
+[Dim_Respondent_Profile]:
+LOAD
+    respondent_id               AS KISI_NO,
+    Num(Date(Floor(Survey_Date))) AS %NumDate,
+    Floor(Survey_Date)          AS [Survey_Date],
+    Age_Group                   AS [Age_Group],
+    Education_Level             AS [Education_Level],
+    User_Role                   AS [User_Role],
+    User_Category               AS [User_Category],
+    Usage_Frequency             AS [Usage_Frequency],
+    Annual_Usage_Frequency      AS [Annual_Usage_Frequency],
+    Has_Open_Feedback           AS [Has_Open_Feedback];
+SELECT
+    respondent_id,
+    "Survey_Date",
+    "Age_Group",
+    "Education_Level",
+    "User_Role",
+    "User_Category",
+    "Usage_Frequency",
+    "Annual_Usage_Frequency",
+    "Has_Open_Feedback"
+FROM survey_dw.vw_single_choice_demographics;
